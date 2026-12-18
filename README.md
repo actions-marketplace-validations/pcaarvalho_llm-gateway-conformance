@@ -52,7 +52,7 @@ jobs:
   gateway-conformance:
     runs-on: ubuntu-latest
     steps:
-      - uses: pcaarvalho/llm-gateway-conformance@main
+      - uses: pcaarvalho/llm-gateway-conformance@v1
         with:
           model: your-model-id
           anthropic-base-url: https://your-gateway.example
