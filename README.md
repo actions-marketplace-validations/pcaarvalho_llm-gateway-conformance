@@ -18,6 +18,13 @@ python3 gwcheck.py --model <model-id> \
 python3 gwcheck.py ... --plan         # list the requests and their max_tokens; sends nothing
 ```
 
+Options:
+- `--auth bearer`: send the key as `Authorization: Bearer`, which is how Claude Code sends `ANTHROPIC_AUTH_TOKEN`. The default `x-api-key` matches `ANTHROPIC_API_KEY`.
+- `--extra-body '{"reasoning_effort": "none"}'`: merged into every generation request.
+- `--max-tokens N`: overrides each check's cap.
+
+A reasoning model that spends its budget before calling the tool is reported as `INCONCLUSIVE`, not as a failure. A rejected key stops the run with exit code 2 before any check, so a bad key is never reported as non-conformance.
+
 | Check | What an agent trips over when it fails |
 |---|---|
 | `anthropic.messages.basic` | response shape, `usage`, `stop_reason` |
@@ -31,7 +38,32 @@ python3 gwcheck.py ... --plan         # list the requests and their max_tokens; 
 
 - **Cost:** one run asks for at most 416 output tokens in total.
 - **Requirements:** stdlib only, Python 3.10+.
-- **Exit code:** 1 if any check fails.
+- **Exit code:** 1 if any check fails, 2 if the key is rejected.
 - **Tests:** `python3 -m unittest test_gwcheck` runs against an in-process stub, with no network.
 
-Status: PROTOTYPE (S4, growth T-021). Tested only against the stub. Not run against a real endpoint, not published.
+## Example run (2026-12-18)
+
+This is one run against one endpoint on one date, not a benchmark or a ranking. Gateways change, so run the checks yourself.
+- **Endpoint:** [Scrokroad](https://scrokroad.com/?utm_source=github-gwcheck&utm_medium=repo&utm_campaign=distribution-1217&utm_content=readme), maintained by the authors of this tool.
+- **Run:** model `qwen4-35b-uncensored`, `--auth bearer --extra-body '{"reasoning_effort": "none"}' --max-tokens 64`.
+- **Cost of the run:** US$0.000121 (6 generation requests).
+
+```text
+PASS  anthropic.messages.basic
+PASS  anthropic.messages.stream
+PASS  anthropic.tools.forced_choice    tool_use + tool_result round trip
+PASS  anthropic.errors.shape           HTTP 404 not_found_error
+PASS  anthropic.count_tokens           input_tokens=26
+PASS  openai.models                    12 models, 'qwen4-35b-uncensored' listed
+PASS  openai.chat.stream
+PASS  openai.tools.forced_choice       get_weather
+
+8 pass, 0 warn, 0 fail
+```
+
+## Contributing
+Issues and PRs welcome, especially new checks for behaviour an agent relies on. Please include the agent and version, and a minimal request and response.
+- **Never paste keys.**
+- Redact any third-party gateway's identifying details you aren't allowed to share.
+
+Maintained by the Scrokroad team · hello@scrokroad.com · License: [MIT](LICENSE)
