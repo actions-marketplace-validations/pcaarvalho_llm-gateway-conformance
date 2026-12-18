@@ -1,5 +1,5 @@
 name: LLM Gateway Conformance (gwcheck)
-description: Check that an LLM gateway speaks Anthropic Messages and OpenAI Chat Completions the way coding agents expect. Fails the job on any FAIL.
+description: Check an LLM gateway speaks Anthropic Messages and OpenAI Chat Completions the way coding agents expect.
 author: pcaarvalho
 branding:
   icon: check-circle
