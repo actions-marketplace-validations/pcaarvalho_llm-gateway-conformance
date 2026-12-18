@@ -1,5 +1,7 @@
 # llm-gateway-conformance
 
+[![test](https://github.com/pcaarvalho/llm-gateway-conformance/actions/workflows/test.yml/badge.svg)](https://github.com/pcaarvalho/llm-gateway-conformance/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg) ![stdlib only](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
+
 Does your LLM gateway speak **Anthropic Messages** and **OpenAI Chat Completions** the way coding agents expect?
 
 Pointing Claude Code (`ANTHROPIC_BASE_URL`), OpenCode or Cline at a proxy or third-party gateway fails in ways that are hard to trace back. Examples:
