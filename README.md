@@ -30,7 +30,7 @@ A reasoning model that spends its budget before calling the tool is reported as 
 | Check | What an agent trips over when it fails |
 |---|---|
 | `anthropic.messages.basic` | response shape, `usage`, `stop_reason` |
-| `anthropic.messages.stream` | SSE event order, `message_stop`, usage in `message_delta`, strict UTF-8 |
+| `anthropic.messages.stream` | SSE event order, `message_stop`, strict UTF-8 (missing usage in `message_delta` is a warning) |
 | `anthropic.tools.forced_choice` | forced `tool_choice`, `tool_use` block, `tool_result` round trip |
 | `anthropic.errors.shape` | 4xx JSON `{type:"error", error:{type}}` instead of HTML |
 | `anthropic.count_tokens` | `/v1/messages/count_tokens` (warn only) |

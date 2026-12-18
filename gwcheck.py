@@ -182,10 +182,13 @@ def a_messages_stream(c: Ctx) -> Result:
                 last = idx
         else:
             unknown.append(etype)
+    warnings = [f"unknown event types {sorted(set(unknown))}"] if unknown else []
     if out_tokens is None:
-        problems.append("message_delta carries no usage.output_tokens (agents show cost 0 / lose usage)")
-    if not problems and unknown:
-        return Result("anthropic.messages.stream", "WARN", f"unknown event types {sorted(set(unknown))}", paid=True)
+        # The API's own examples usually carry usage on message_delta, but not always (e.g. some thinking streams),
+        # so a missing count is a warning: clients that read it fall back to estimates.
+        warnings.append("no usage.output_tokens on message_delta (clients that read it fall back to estimates)")
+    if not problems and warnings:
+        return Result("anthropic.messages.stream", "WARN", "; ".join(warnings), paid=True)
     return Result("anthropic.messages.stream", "FAIL" if problems else "PASS", "; ".join(sorted(set(problems))),
                   paid=True)
 

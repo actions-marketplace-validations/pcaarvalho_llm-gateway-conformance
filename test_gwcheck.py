@@ -84,9 +84,11 @@ class Stub(BaseHTTPRequestHandler):
                       ("content_block_delta", json.dumps({"type": "content_block_delta", "index": 0,
                                                           "delta": {"type": "text_delta", "text": "1 2"}})),
                       ("content_block_stop", json.dumps({"type": "content_block_stop", "index": 0}))]
-                if broken:
+                if broken or MODE.get("no_usage_only"):
                     ev.append(("message_delta", json.dumps({"type": "message_delta",
                                                             "delta": {"stop_reason": "end_turn"}})))
+                    if MODE.get("no_usage_only"):
+                        ev.append(("message_stop", json.dumps({"type": "message_stop"})))
                 else:
                     ev.append(("message_delta", json.dumps({"type": "message_delta",
                                                             "delta": {"stop_reason": "end_turn"},
@@ -139,8 +141,7 @@ class GwcheckTest(unittest.TestCase):
         self.assertEqual(res["anthropic.messages.basic"].status, "PASS")
         s = res["anthropic.messages.stream"]
         self.assertEqual(s.status, "FAIL")
-        self.assertIn("message_stop", s.detail)
-        self.assertIn("usage.output_tokens", s.detail)
+        self.assertIn("message_stop", s.detail)  # missing message_stop is a FAIL; missing usage alone is a WARN
         self.assertEqual(res["anthropic.tools.forced_choice"].status, "FAIL")
         self.assertIn("HTTP 400", res["anthropic.tools.forced_choice"].detail)
         self.assertEqual(res["anthropic.errors.shape"].status, "FAIL")
@@ -176,6 +177,15 @@ class GwcheckTest(unittest.TestCase):
         gen = [b for b in SEEN["bodies"] if "max_tokens" in b and b["model"] == "m1"]
         self.assertTrue(gen and all(b["max_tokens"] == 16 and b["reasoning_effort"] == "none" for b in gen))
         gwcheck.AUTH_MODE["anthropic"] = "x-api-key"
+
+    def test_missing_stream_usage_is_warning(self):
+        MODE["no_usage_only"] = True
+        try:
+            res = self.run_all(False)
+            self.assertEqual(res["anthropic.messages.stream"].status, "WARN")
+            self.assertIn("usage.output_tokens", res["anthropic.messages.stream"].detail)
+        finally:
+            MODE["no_usage_only"] = False
 
     def test_plan_sends_nothing(self):
         self.assertEqual(gwcheck.main(["--model", "m1", "--anthropic-base-url", "http://127.0.0.1:9",
