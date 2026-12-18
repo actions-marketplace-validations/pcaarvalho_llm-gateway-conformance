@@ -43,6 +43,10 @@ A reasoning model that spends its budget before calling the tool is reported as 
 - **Exit code:** 1 if any check fails, 2 if the key is rejected.
 - **Tests:** `python3 -m unittest test_gwcheck` runs against an in-process stub, with no network.
 
+## Background
+
+[Pointing Claude Code at a third-party gateway: 8 things that break, and how to check them in 30 seconds](https://scrokroad.hashnode.dev/pointing-claude-code-at-a-third-party-gateway-8-things-that-break-and-how-to-check-them-in-30-seconds) walks through each check, the public issues behind it and the relevant parts of the Anthropic and OpenAI specs.
+
 ## Example run (2026-12-18)
 
 This is one run against one endpoint on one date, not a benchmark or a ranking. Gateways change, so run the checks yourself.
