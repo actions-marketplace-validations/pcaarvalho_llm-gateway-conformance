@@ -99,6 +99,16 @@ class Stub(BaseHTTPRequestHandler):
                                     "content": [{"type": "text", "text": "OK"}], "stop_reason": "end_turn",
                                     "usage": {"input_tokens": 5, "output_tokens": 1}})
         if self.path == "/v1/chat/completions":
+            finish = "stop" if MODE.get("stop_finish") else "tool_calls"
+            if body.get("stream") and body.get("tools"):
+                parts = ['{"ci', 'ty": "Lis', 'bon"}']
+                ev = [(None, json.dumps({"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"tool_calls": [
+                    {"index": 0, "id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": ""}}]}}]}))]
+                ev += [(None, json.dumps({"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"tool_calls": [
+                    {"index": 0, "function": {"arguments": part}}]}}]})) for part in parts]
+                ev.append((None, json.dumps({"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})))
+                ev.append((None, "[DONE]"))
+                return sse(self, ev)
             if body.get("stream"):
                 chunk = {"object": "chat.completion.chunk", "choices": [{"delta": {"content": "1 2"}}]}
                 ev = [(None, json.dumps(chunk))]
@@ -109,7 +119,7 @@ class Stub(BaseHTTPRequestHandler):
                     return sse(self, ev)
                 return sse(self, ev, raw_tail=b"data: \xff\xfe\n\n")  # invalid UTF-8
             args = "not json" if broken else json.dumps({"city": "Lisbon"})
-            return self._send(200, {"choices": [{"message": {"role": "assistant", "tool_calls": [
+            return self._send(200, {"choices": [{"finish_reason": finish, "message": {"role": "assistant", "tool_calls": [
                 {"id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": args}}]}}]})
         self._send(404, {"error": "unknown path"})
 
@@ -186,6 +196,22 @@ class GwcheckTest(unittest.TestCase):
             self.assertIn("usage.output_tokens", res["anthropic.messages.stream"].detail)
         finally:
             MODE["no_usage_only"] = False
+
+    def test_finish_reason_stop_with_tool_calls_is_warning(self):
+        MODE["stop_finish"] = True
+        try:
+            res = self.run_all(False)
+            r = res["openai.tools.forced_choice"]
+            self.assertEqual(r.status, "WARN")
+            self.assertIn("non-stream finish_reason='stop'", r.detail)
+            self.assertIn("stream finish_reason='stop'", r.detail)
+        finally:
+            MODE["stop_finish"] = False
+
+    def test_streamed_tool_call_arguments_are_reassembled(self):
+        res = self.run_all(False)
+        self.assertEqual(res["openai.tools.forced_choice"].status, "PASS")
+        self.assertIn("stream + non-stream", res["openai.tools.forced_choice"].detail)
 
     def test_plan_sends_nothing(self):
         self.assertEqual(gwcheck.main(["--model", "m1", "--anthropic-base-url", "http://127.0.0.1:9",

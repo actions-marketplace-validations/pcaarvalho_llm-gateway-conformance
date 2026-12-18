@@ -36,9 +36,9 @@ A reasoning model that spends its budget before calling the tool is reported as 
 | `anthropic.count_tokens` | `/v1/messages/count_tokens` (warn only) |
 | `openai.models` | `/v1/models` lists the model |
 | `openai.chat.stream` | `[DONE]`, `stream_options.include_usage` |
-| `openai.tools.forced_choice` | forced function call, JSON `arguments` |
+| `openai.tools.forced_choice` | forced function call, non-streaming and streaming: `tool_calls` present, JSON `arguments` (reassembled from stream deltas); `finish_reason` other than `tool_calls` is a warning, since clients that wait for it drop the calls |
 
-- **Cost:** one run asks for at most 416 output tokens in total.
+- **Cost:** one run asks for at most 544 output tokens in total.
 - **Requirements:** stdlib only, Python 3.10+.
 - **Exit code:** 1 if any check fails, 2 if the key is rejected.
 - **Tests:** `python3 -m unittest test_gwcheck` runs against an in-process stub, with no network.

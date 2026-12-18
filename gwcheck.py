@@ -309,27 +309,72 @@ def o_chat_stream(c: Ctx) -> Result:
     return Result("openai.chat.stream", "FAIL" if problems else "PASS", "; ".join(sorted(set(problems))), paid=True)
 
 
+FINISH_NOTE = ("clients that act on tool calls only when finish_reason is 'tool_calls' will drop these calls "
+               "(the turn then looks finished)")
+
+
+def _stream_tool_calls(c: Ctx, body: dict) -> tuple[list[dict], str | None]:
+    """Accumulate streamed tool_call deltas by index; return (calls, last non-null finish_reason)."""
+    calls: dict[int, dict] = {}
+    finish = None
+    for _event, data in _sse(f"{c.openai_base}/chat/completions", c.key, {**body, "stream": True}, c.timeout, False):
+        if data.strip() == "[DONE]":
+            continue
+        for choice in json.loads(data).get("choices") or []:
+            if choice.get("finish_reason"):
+                finish = choice["finish_reason"]
+            for delta in (choice.get("delta") or {}).get("tool_calls") or []:
+                slot = calls.setdefault(delta.get("index", 0), {"name": "", "arguments": ""})
+                fn = delta.get("function") or {}
+                slot["name"] += fn.get("name") or ""
+                slot["arguments"] += fn.get("arguments") or ""
+    return [calls[i] for i in sorted(calls)], finish
+
+
 def o_tool_call(c: Ctx) -> Result:
+    """Forced function call, non-streaming and streaming: tool_calls present, JSON arguments, finish_reason."""
+    name = "openai.tools.forced_choice"
     body = {"model": c.model, "max_tokens": 128, "tools": [OPENAI_TOOL],
             "tool_choice": {"type": "function", "function": {"name": TOOL["name"]}},
             "messages": [{"role": "user", "content": "What is the weather in Lisbon?"}]}
     body = c.gen(body)
+    warnings: list[str] = []
     try:
         r = _json(f"{c.openai_base}/chat/completions", c.key, body, c.timeout, False)
     except HttpError as e:
-        return Result("openai.tools.forced_choice", "FAIL", f"HTTP {e.status} on forced tool_choice", paid=True)
-    msg = ((r.get("choices") or [{}])[0]).get("message") or {}
-    calls = msg.get("tool_calls") or []
+        return Result(name, "FAIL", f"HTTP {e.status} on forced tool_choice", paid=True)
+    choice = (r.get("choices") or [{}])[0]
+    calls = (choice.get("message") or {}).get("tool_calls") or []
     if not calls:
-        if ((r.get("choices") or [{}])[0]).get("finish_reason") == "length":
-            return Result("openai.tools.forced_choice", "WARN",
-                          "INCONCLUSIVE: hit max_tokens before a tool call (raise --max-tokens)", paid=True)
-        return Result("openai.tools.forced_choice", "FAIL", "no tool_calls", paid=True)
+        if choice.get("finish_reason") == "length":
+            return Result(name, "WARN", "INCONCLUSIVE: hit max_tokens before a tool call (raise --max-tokens)", paid=True)
+        return Result(name, "FAIL", "no tool_calls", paid=True)
     try:
         json.loads(calls[0]["function"]["arguments"])
     except (KeyError, TypeError, ValueError):
-        return Result("openai.tools.forced_choice", "FAIL", "function.arguments is not a JSON string", paid=True)
-    return Result("openai.tools.forced_choice", "PASS", calls[0]["function"]["name"], paid=True)
+        return Result(name, "FAIL", "function.arguments is not a JSON string", paid=True)
+    if choice.get("finish_reason") != "tool_calls":
+        warnings.append(f"non-stream finish_reason={choice.get('finish_reason')!r} with tool_calls present: {FINISH_NOTE}")
+
+    try:
+        scalls, sfinish = _stream_tool_calls(c, body)
+    except HttpError as e:
+        return Result(name, "FAIL", f"stream: HTTP {e.status} on forced tool_choice", paid=True)
+    if not scalls:
+        if sfinish == "length":
+            warnings.append("stream: INCONCLUSIVE, hit max_tokens before a tool call")
+        else:
+            return Result(name, "FAIL", f"stream: no tool_call deltas (finish_reason={sfinish!r})", paid=True)
+    else:
+        try:
+            json.loads(scalls[0]["arguments"])
+        except ValueError:
+            return Result(name, "FAIL", "stream: concatenated function.arguments is not JSON", paid=True)
+        if sfinish != "tool_calls":
+            warnings.append(f"stream finish_reason={sfinish!r} with tool_calls present: {FINISH_NOTE}")
+    if warnings:
+        return Result(name, "WARN", "; ".join(warnings), paid=True)
+    return Result(name, "PASS", f"{calls[0]['function']['name']}, stream + non-stream, finish_reason tool_calls", paid=True)
 
 
 CHECKS = {
@@ -342,7 +387,7 @@ NAMES = {"a_messages_basic": "anthropic.messages.basic", "a_messages_stream": "a
          "o_tool_call": "openai.tools.forced_choice"}
 # max_tokens each paid check may generate (tool check = 2 requests)
 PLAN = {"a_messages_basic": 32, "a_messages_stream": 32, "a_tool_forced": 128 + 64, "o_chat_stream": 32,
-        "o_tool_call": 128}
+        "o_tool_call": 128 + 128}
 
 
 class AuthFailed(Exception):
@@ -411,9 +456,9 @@ def main(argv: list[str] | None = None) -> int:
             for fn in CHECKS[s]:
                 mt = PLAN.get(fn.__name__)
                 if mt and a.max_tokens is not None:
-                    mt = a.max_tokens * (2 if fn.__name__ == "a_tool_forced" else 1)
+                    mt = a.max_tokens * (2 if fn.__name__ in ("a_tool_forced", "o_tool_call") else 1)
                 print(f"{s:9} {fn.__name__:20} {'max_tokens ' + str(mt) if mt else 'no generation'}")
-        total = sum((a.max_tokens * (2 if f.__name__ == "a_tool_forced" else 1) if a.max_tokens is not None
+        total = sum((a.max_tokens * (2 if f.__name__ in ("a_tool_forced", "o_tool_call") else 1) if a.max_tokens is not None
                      else PLAN[f.__name__]) for s in suites for f in CHECKS[s] if f.__name__ in PLAN)
         print(f"total max output tokens: {total}")
         return 0
