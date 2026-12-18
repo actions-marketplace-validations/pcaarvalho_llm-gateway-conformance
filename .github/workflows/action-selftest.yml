@@ -62,10 +62,9 @@ jobs:
 
       - name: Assert outcomes
         env:
-          GOOD: ${{ steps.good.outputs.exit-code }}
-          BAD: ${{ steps.bad.outputs.exit-code }}
-          BAD_OUTCOME: ${{ steps.bad.outcome }}
-          BADKEY: ${{ steps.badkey.outputs.exit-code }}
+          GOOD: ${{ steps.good.outcome }}
+          BAD: ${{ steps.bad.outcome }}
+          BADKEY: ${{ steps.badkey.outcome }}
         run: |
-          echo "good=$GOOD bad=$BAD ($BAD_OUTCOME) badkey=$BADKEY"
-          [ "$GOOD" = "0" ] && [ "$BAD" = "1" ] && [ "$BAD_OUTCOME" = "failure" ] && [ "$BADKEY" = "2" ]
+          echo "good=$GOOD bad=$BAD badkey=$BADKEY"
+          [ "$GOOD" = "success" ] && [ "$BAD" = "failure" ] && [ "$BADKEY" = "failure" ]

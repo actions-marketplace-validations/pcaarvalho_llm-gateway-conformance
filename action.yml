@@ -47,11 +47,6 @@ inputs:
     required: false
     default: "false"
 
-outputs:
-  exit-code:
-    description: 0 all checks pass or warn, 1 at least one FAIL, 2 the key was rejected.
-    value: ${{ steps.run.outputs.exit-code }}
-
 runs:
   using: composite
   steps:

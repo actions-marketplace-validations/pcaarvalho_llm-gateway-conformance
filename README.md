@@ -64,8 +64,8 @@ jobs:
 
 - The key goes in through an environment variable and is never printed. Pass it from a secret.
 - `plan: "true"` lists the requests and their `max_tokens` for the given base URLs, sends nothing and needs no key.
-- Output `exit-code` (0, 1 or 2). The results are also written to the job summary.
-- The action is self-tested in [`.github/workflows/action-selftest.yml`](.github/workflows/action-selftest.yml) against the in-process stub: a conformant stub passes, a broken one fails, and a rejected key exits 2.
+- The results are written to the job summary, and the error annotation says which case failed the job.
+- The action is self-tested in [`.github/workflows/action-selftest.yml`](.github/workflows/action-selftest.yml) against the in-process stub: a conformant stub passes, a broken one fails the job, and so does a rejected key.
 
 ## Background
 
