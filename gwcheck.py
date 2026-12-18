@@ -53,7 +53,16 @@ class Ctx:
     key: str
     model: str
     timeout: float
+    auth: str = "x-api-key"  # how the Anthropic suite sends the key: x-api-key | bearer
+    extra: dict = field(default_factory=dict)  # merged into every generation request (e.g. reasoning_effort)
+    max_tokens: int | None = None  # overrides every check's max_tokens
     results: list[Result] = field(default_factory=list)
+
+    def gen(self, body: dict) -> dict:
+        out = {**body, **self.extra}
+        if self.max_tokens is not None and "max_tokens" in out:
+            out["max_tokens"] = self.max_tokens
+        return out
 
 
 class HttpError(Exception):
@@ -62,11 +71,17 @@ class HttpError(Exception):
         self.status, self.body, self.content_type = status, body, content_type
 
 
+AUTH_MODE = {"anthropic": "x-api-key"}
+
+
 def _request(url: str, key: str, body: dict | None, timeout: float, anthropic: bool, method: str | None = None):
     headers = {"User-Agent": USER_AGENT, "Content-Type": "application/json"}
     if anthropic:
-        headers["x-api-key"] = key
         headers["anthropic-version"] = "2023-06-01"
+        if AUTH_MODE["anthropic"] == "bearer":
+            headers["Authorization"] = f"Bearer {key}"
+        else:
+            headers["x-api-key"] = key
     else:
         headers["Authorization"] = f"Bearer {key}"
     data = json.dumps(body).encode() if body is not None else None
@@ -113,6 +128,7 @@ def _sse(url, key, body, timeout, anthropic):
 
 def a_messages_basic(c: Ctx) -> Result:
     body = {"model": c.model, "max_tokens": 32, "messages": [{"role": "user", "content": "Reply with the word OK."}]}
+    body = c.gen(body)
     r = _json(f"{c.anthropic_base}/v1/messages", c.key, body, c.timeout, True)
     problems = []
     if r.get("type") != "message":
@@ -137,7 +153,8 @@ ORDER = ["message_start", "content_block_start", "content_block_delta", "content
 def a_messages_stream(c: Ctx) -> Result:
     body = {"model": c.model, "max_tokens": 32, "stream": True,
             "messages": [{"role": "user", "content": "Count from 1 to 5."}]}
-    seen, problems, out_tokens = [], [], None
+    body = c.gen(body)
+    seen, problems, unknown, out_tokens = [], [], [], None
     for event, data in _sse(f"{c.anthropic_base}/v1/messages", c.key, body, c.timeout, True):
         payload = json.loads(data)
         etype = payload.get("type")
@@ -164,9 +181,11 @@ def a_messages_stream(c: Ctx) -> Result:
             if etype.startswith("message_"):
                 last = idx
         else:
-            problems.append(f"unknown event {etype!r}")
+            unknown.append(etype)
     if out_tokens is None:
         problems.append("message_delta carries no usage.output_tokens (agents show cost 0 / lose usage)")
+    if not problems and unknown:
+        return Result("anthropic.messages.stream", "WARN", f"unknown event types {sorted(set(unknown))}", paid=True)
     return Result("anthropic.messages.stream", "FAIL" if problems else "PASS", "; ".join(sorted(set(problems))),
                   paid=True)
 
@@ -175,6 +194,7 @@ def a_tool_forced(c: Ctx) -> Result:
     body = {"model": c.model, "max_tokens": 128, "tools": [TOOL],
             "tool_choice": {"type": "tool", "name": TOOL["name"]},
             "messages": [{"role": "user", "content": "What is the weather in Lisbon?"}]}
+    body = c.gen(body)
     try:
         r = _json(f"{c.anthropic_base}/v1/messages", c.key, body, c.timeout, True)
     except HttpError as e:
@@ -183,6 +203,10 @@ def a_tool_forced(c: Ctx) -> Result:
                       paid=True)
     blocks = [b for b in r.get("content", []) if b.get("type") == "tool_use"]
     if not blocks:
+        if r.get("stop_reason") == "max_tokens":
+            return Result("anthropic.tools.forced_choice", "WARN",
+                          "INCONCLUSIVE: hit max_tokens before a tool_use block (reasoning model? raise --max-tokens "
+                          "or pass --extra-body reasoning_effort)", paid=True)
         return Result("anthropic.tools.forced_choice", "FAIL", "no tool_use block returned", paid=True)
     b = blocks[0]
     problems = []
@@ -202,6 +226,7 @@ def a_tool_forced(c: Ctx) -> Result:
         {"role": "assistant", "content": r["content"]},
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": b["id"], "content": "18C, clear sky"}]},
     ]}
+    follow = c.gen(follow)
     try:
         r2 = _json(f"{c.anthropic_base}/v1/messages", c.key, follow, c.timeout, True)
     except HttpError as e:
@@ -260,6 +285,7 @@ def o_models(c: Ctx) -> Result:
 def o_chat_stream(c: Ctx) -> Result:
     body = {"model": c.model, "max_tokens": 32, "stream": True, "stream_options": {"include_usage": True},
             "messages": [{"role": "user", "content": "Count from 1 to 5."}]}
+    body = c.gen(body)
     got_done, usage, chunks, problems = False, None, 0, []
     for _event, data in _sse(f"{c.openai_base}/chat/completions", c.key, body, c.timeout, False):
         if data.strip() == "[DONE]":
@@ -284,6 +310,7 @@ def o_tool_call(c: Ctx) -> Result:
     body = {"model": c.model, "max_tokens": 128, "tools": [OPENAI_TOOL],
             "tool_choice": {"type": "function", "function": {"name": TOOL["name"]}},
             "messages": [{"role": "user", "content": "What is the weather in Lisbon?"}]}
+    body = c.gen(body)
     try:
         r = _json(f"{c.openai_base}/chat/completions", c.key, body, c.timeout, False)
     except HttpError as e:
@@ -291,6 +318,9 @@ def o_tool_call(c: Ctx) -> Result:
     msg = ((r.get("choices") or [{}])[0]).get("message") or {}
     calls = msg.get("tool_calls") or []
     if not calls:
+        if ((r.get("choices") or [{}])[0]).get("finish_reason") == "length":
+            return Result("openai.tools.forced_choice", "WARN",
+                          "INCONCLUSIVE: hit max_tokens before a tool call (raise --max-tokens)", paid=True)
         return Result("openai.tools.forced_choice", "FAIL", "no tool_calls", paid=True)
     try:
         json.loads(calls[0]["function"]["arguments"])
@@ -312,7 +342,27 @@ PLAN = {"a_messages_basic": 32, "a_messages_stream": 32, "a_tool_forced": 128 + 
         "o_tool_call": 128}
 
 
+class AuthFailed(Exception):
+    pass
+
+
+def preflight(c: Ctx, suites: list[str]) -> None:
+    """GET /v1/models with the key: a 401/403 here is a key problem, not a conformance finding. Free (no inference)."""
+    if "openai" in suites:
+        url, anthropic = f"{c.openai_base}/models", False
+    else:
+        url, anthropic = f"{c.anthropic_base}/v1/models", True
+    try:
+        _request(url, c.key, None, c.timeout, anthropic).close()
+    except HttpError as e:
+        if e.status in (401, 403):
+            raise AuthFailed(f"HTTP {e.status} on GET /models: "
+                             "the key was rejected; fix the key or --auth before reading any result") from None
+
+
 def run(c: Ctx, suites: list[str]) -> list[Result]:
+    AUTH_MODE["anthropic"] = c.auth
+    preflight(c, suites)
     for suite in suites:
         for fn in CHECKS[suite]:
             t0 = time.monotonic()
@@ -339,6 +389,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--key-env", default="GWCHECK_API_KEY", help="environment variable holding the API key")
     p.add_argument("--suite", choices=["anthropic", "openai", "all"], default="all")
     p.add_argument("--timeout", type=float, default=60)
+    p.add_argument("--auth", choices=["x-api-key", "bearer"], default="x-api-key",
+                   help="how the Anthropic suite sends the key (Claude Code: ANTHROPIC_API_KEY -> x-api-key, "
+                        "ANTHROPIC_AUTH_TOKEN -> bearer)")
+    p.add_argument("--extra-body", default="{}",
+                   help='JSON merged into every generation request, e.g. \'{"reasoning_effort": "none"}\'')
+    p.add_argument("--max-tokens", type=int, help="override max_tokens of every generation check")
     p.add_argument("--plan", action="store_true", help="list the checks and their max_tokens; send nothing")
     p.add_argument("--json", action="store_true", help="print results as JSON")
     a = p.parse_args(argv)
@@ -351,14 +407,28 @@ def main(argv: list[str] | None = None) -> int:
         for s in suites:
             for fn in CHECKS[s]:
                 mt = PLAN.get(fn.__name__)
+                if mt and a.max_tokens is not None:
+                    mt = a.max_tokens * (2 if fn.__name__ == "a_tool_forced" else 1)
                 print(f"{s:9} {fn.__name__:20} {'max_tokens ' + str(mt) if mt else 'no generation'}")
-        print(f"total max output tokens: {sum(PLAN.get(fn.__name__, 0) for s in suites for fn in CHECKS[s])}")
+        total = sum((a.max_tokens * (2 if f.__name__ == "a_tool_forced" else 1) if a.max_tokens is not None
+                     else PLAN[f.__name__]) for s in suites for f in CHECKS[s] if f.__name__ in PLAN)
+        print(f"total max output tokens: {total}")
         return 0
     key = os.environ.get(a.key_env, "")
     if not key:
         p.error(f"set {a.key_env} (the key is read from the environment and never printed)")
-    c = Ctx(a.anthropic_base_url.rstrip("/"), a.openai_base_url.rstrip("/"), key, a.model, a.timeout)
-    results = run(c, suites)
+    try:
+        extra = json.loads(a.extra_body)
+        assert isinstance(extra, dict)
+    except (ValueError, AssertionError):
+        p.error("--extra-body must be a JSON object")
+    c = Ctx(a.anthropic_base_url.rstrip("/"), a.openai_base_url.rstrip("/"), key, a.model, a.timeout,
+            auth=a.auth, extra=extra, max_tokens=a.max_tokens)
+    try:
+        results = run(c, suites)
+    except AuthFailed as e:
+        print(f"AUTH  {e}", file=sys.stderr)
+        return 2
     if a.json:
         print(json.dumps([r.__dict__ for r in results], indent=2))
     else:

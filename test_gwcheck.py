@@ -6,7 +6,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import gwcheck
 
-MODE = {"broken": False}
+MODE = {"broken": False, "reasoning": False}
+SEEN = {}
 
 
 def sse(handler, events, raw_tail=b""):
@@ -32,13 +33,26 @@ class Stub(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _authed(self):
+        key = self.headers.get("x-api-key") or (self.headers.get("Authorization") or "")[7:]
+        SEEN["auth"] = "bearer" if self.headers.get("Authorization") else "x-api-key"
+        if key == "bad-key":
+            self._send(401, {"type": "error", "error": {"type": "authentication_error", "message": "bad key"}})
+            return False
+        return True
+
     def do_GET(self):
+        if not self._authed():
+            return
         if self.path == "/v1/models":
             return self._send(200, {"object": "list", "data": [{"id": "m1", "object": "model"}]})
         self._send(404, {"type": "error", "error": {"type": "not_found_error", "message": "nope"}})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if not self._authed():
+            return
+        SEEN.setdefault("bodies", []).append(body)
         broken = MODE["broken"]
         if self.path == "/v1/messages/count_tokens":
             if broken:
@@ -50,6 +64,11 @@ class Stub(BaseHTTPRequestHandler):
                     return self._send(403, b"<html>blocked</html>", "text/html")
                 return self._send(404, {"type": "error", "error": {"type": "not_found_error", "message": "model"}})
             if body.get("tool_choice", {}).get("type") == "tool":
+                if MODE["reasoning"] and body.get("reasoning_effort") != "none":
+                    return self._send(200, {"id": "msg_r", "type": "message", "role": "assistant", "model": "m1",
+                                            "content": [{"type": "thinking", "thinking": "..."}],
+                                            "stop_reason": "max_tokens",
+                                            "usage": {"input_tokens": 10, "output_tokens": 128}})
                 if broken:
                     return self._send(400, {"type": "error", "error": {"type": "invalid_request_error",
                                                                        "message": "tool_choice"}})
@@ -104,9 +123,9 @@ class GwcheckTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.srv.shutdown()
 
-    def run_all(self, broken):
+    def run_all(self, broken, key="test-key", **kw):
         MODE["broken"] = broken
-        c = gwcheck.Ctx(self.base, self.base + "/v1", "test-key", "m1", 5)
+        c = gwcheck.Ctx(self.base, self.base + "/v1", key, "m1", 5, **kw)
         return {r.check: r for r in gwcheck.run(c, ["anthropic", "openai"])}
 
     def test_conformant_gateway_passes_everything(self):
@@ -131,6 +150,32 @@ class GwcheckTest(unittest.TestCase):
         self.assertEqual(res["openai.chat.stream"].status, "FAIL")  # invalid UTF-8 aborts the check
         self.assertIn("UnicodeDecodeError", res["openai.chat.stream"].detail)
         self.assertEqual(res["openai.tools.forced_choice"].status, "FAIL")
+
+    def test_rejected_key_stops_the_run(self):
+        with self.assertRaises(gwcheck.AuthFailed):
+            self.run_all(False, key="bad-key")
+        import os
+        os.environ["GWCHECK_API_KEY"] = "bad-key"
+        self.assertEqual(gwcheck.main(["--model", "m1", "--anthropic-base-url", self.base]), 2)
+
+    def test_reasoning_model_is_inconclusive_not_fail(self):
+        MODE["reasoning"] = True
+        try:
+            res = self.run_all(False)
+            self.assertEqual(res["anthropic.tools.forced_choice"].status, "WARN")
+            self.assertIn("INCONCLUSIVE", res["anthropic.tools.forced_choice"].detail)
+            res = self.run_all(False, extra={"reasoning_effort": "none"})
+            self.assertEqual(res["anthropic.tools.forced_choice"].status, "PASS")
+        finally:
+            MODE["reasoning"] = False
+
+    def test_bearer_auth_and_overrides(self):
+        SEEN.clear()
+        res = self.run_all(False, auth="bearer", extra={"reasoning_effort": "none"}, max_tokens=16)
+        self.assertEqual({r.status for r in res.values()}, {"PASS"})
+        gen = [b for b in SEEN["bodies"] if "max_tokens" in b and b["model"] == "m1"]
+        self.assertTrue(gen and all(b["max_tokens"] == 16 and b["reasoning_effort"] == "none" for b in gen))
+        gwcheck.AUTH_MODE["anthropic"] = "x-api-key"
 
     def test_plan_sends_nothing(self):
         self.assertEqual(gwcheck.main(["--model", "m1", "--anthropic-base-url", "http://127.0.0.1:9",
