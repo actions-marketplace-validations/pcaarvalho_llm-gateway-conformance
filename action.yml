@@ -80,12 +80,22 @@ runs:
         if [ "$IN_PLAN" = "true" ]; then
           args+=(--plan)
         else
-          if [ -z "$IN_MODEL" ]; then echo "::error::input 'model' is required"; exit 2; fi
-          if [ -z "$GWCHECK_API_KEY" ]; then echo "::error::input 'api-key' is empty (pass it from a secret)"; exit 2; fi
+          if [ -z "$IN_MODEL" ]; then echo "::error::input 'model' is required"; echo "exit-code=2" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ -z "$GWCHECK_API_KEY" ]; then echo "::error::input 'api-key' is empty (pass it from a secret)"; echo "exit-code=2" >> "$GITHUB_OUTPUT"; exit 0; fi
         fi
         out="$(mktemp)"
         python "$GITHUB_ACTION_PATH/gwcheck.py" "${args[@]}" 2>&1 | tee "$out"
         code=${PIPESTATUS[0]}
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         { echo '### gwcheck'; echo '```text'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-        exit "$code"
+    - if: steps.run.outputs.exit-code != '0'
+      shell: bash
+      env:
+        CODE: ${{ steps.run.outputs.exit-code }}
+      run: |
+        case "$CODE" in
+          1) echo "::error::gwcheck: at least one check failed" ;;
+          2) echo "::error::gwcheck: bad input or the key was rejected" ;;
+          *) echo "::error::gwcheck exited with $CODE" ;;
+        esac
+        exit "$CODE"
