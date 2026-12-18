@@ -43,6 +43,30 @@ A reasoning model that spends its budget before calling the tool is reported as 
 - **Exit code:** 1 if any check fails, 2 if the key is rejected.
 - **Tests:** `python3 -m unittest test_gwcheck` runs against an in-process stub, with no network.
 
+## GitHub Action
+
+Run the checks in CI, e.g. after every deploy of your gateway. The job fails if any check fails (exit 1) or the key is rejected (exit 2); warnings don't fail it.
+
+```yaml
+jobs:
+  gateway-conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: pcaarvalho/llm-gateway-conformance@main
+        with:
+          model: your-model-id
+          anthropic-base-url: https://your-gateway.example
+          openai-base-url: https://your-gateway.example/v1
+          api-key: ${{ secrets.GATEWAY_API_KEY }}
+          # optional: suite (anthropic|openai|all), auth (x-api-key|bearer),
+          # extra-body ('{"reasoning_effort": "none"}'), max-tokens, timeout
+```
+
+- The key goes in through an environment variable and is never printed. Pass it from a secret.
+- `plan: "true"` lists the requests and their `max_tokens` for the given base URLs, sends nothing and needs no key.
+- Output `exit-code` (0, 1 or 2). The results are also written to the job summary.
+- The action is self-tested in [`.github/workflows/action-selftest.yml`](.github/workflows/action-selftest.yml) against the in-process stub: a conformant stub passes, a broken one fails, and a rejected key exits 2.
+
 ## Background
 
 [Pointing Claude Code at a third-party gateway: 8 things that break, and how to check them in 30 seconds](https://scrokroad.hashnode.dev/pointing-claude-code-at-a-third-party-gateway-8-things-that-break-and-how-to-check-them-in-30-seconds) walks through each check, the public issues behind it and the relevant parts of the Anthropic and OpenAI specs.

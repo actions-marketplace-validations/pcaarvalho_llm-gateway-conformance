@@ -1,0 +1,71 @@
+name: action self-test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Plan only (sends nothing, no key)
+        uses: ./
+        with:
+          plan: "true"
+          anthropic-base-url: https://gateway.example
+          openai-base-url: https://gateway.example/v1
+
+      - name: Start a conformant stub gateway on 127.0.0.1:8765
+        run: |
+          python3 -c "import test_gwcheck as t; from http.server import ThreadingHTTPServer as S; S(('127.0.0.1', 8765), t.Stub).serve_forever()" &
+          sleep 1
+
+      - name: Conformant stub passes
+        id: good
+        uses: ./
+        with:
+          model: m1
+          anthropic-base-url: http://127.0.0.1:8765
+          openai-base-url: http://127.0.0.1:8765/v1
+          api-key: test-key
+          timeout: "5"
+
+      - name: Start a broken stub gateway on 127.0.0.1:8766
+        run: |
+          python3 -c "import test_gwcheck as t; from http.server import ThreadingHTTPServer as S; t.MODE['broken'] = True; S(('127.0.0.1', 8766), t.Stub).serve_forever()" &
+          sleep 1
+
+      - name: Broken stub fails the step
+        id: bad
+        continue-on-error: true
+        uses: ./
+        with:
+          model: m1
+          anthropic-base-url: http://127.0.0.1:8766
+          openai-base-url: http://127.0.0.1:8766/v1
+          api-key: test-key
+          timeout: "5"
+
+      - name: Rejected key exits 2
+        id: badkey
+        continue-on-error: true
+        uses: ./
+        with:
+          model: m1
+          anthropic-base-url: http://127.0.0.1:8765
+          openai-base-url: http://127.0.0.1:8765/v1
+          api-key: bad-key
+          timeout: "5"
+
+      - name: Assert outcomes
+        env:
+          GOOD: ${{ steps.good.outputs.exit-code }}
+          BAD: ${{ steps.bad.outputs.exit-code }}
+          BAD_OUTCOME: ${{ steps.bad.outcome }}
+          BADKEY: ${{ steps.badkey.outputs.exit-code }}
+        run: |
+          echo "good=$GOOD bad=$BAD ($BAD_OUTCOME) badkey=$BADKEY"
+          [ "$GOOD" = "0" ] && [ "$BAD" = "1" ] && [ "$BAD_OUTCOME" = "failure" ] && [ "$BADKEY" = "2" ]

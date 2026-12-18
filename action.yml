@@ -1,0 +1,91 @@
+name: LLM Gateway Conformance (gwcheck)
+description: Check that an LLM gateway speaks Anthropic Messages and OpenAI Chat Completions the way coding agents expect. Fails the job on any FAIL.
+author: pcaarvalho
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  model:
+    description: Model id to test (required unless plan is true).
+    required: false
+    default: ""
+  anthropic-base-url:
+    description: Anthropic base URL without /v1 (as for ANTHROPIC_BASE_URL). Leave empty to skip the Anthropic suite.
+    required: false
+    default: ""
+  openai-base-url:
+    description: OpenAI base URL including /v1 (as for OPENAI_BASE_URL). Leave empty to skip the OpenAI suite.
+    required: false
+    default: ""
+  api-key:
+    description: API key for the gateway. Pass it from a secret; it is read from the environment and never printed.
+    required: false
+    default: ""
+  suite:
+    description: anthropic, openai or all.
+    required: false
+    default: all
+  auth:
+    description: How the Anthropic suite sends the key, x-api-key or bearer.
+    required: false
+    default: x-api-key
+  extra-body:
+    description: JSON object merged into every generation request, e.g. {"reasoning_effort":"none"}.
+    required: false
+    default: "{}"
+  max-tokens:
+    description: Override max_tokens of every generation check (empty keeps the defaults).
+    required: false
+    default: ""
+  timeout:
+    description: Per-request timeout in seconds.
+    required: false
+    default: "60"
+  plan:
+    description: If true, only list the checks and their max_tokens for the given base URLs; sends nothing and needs no key.
+    required: false
+    default: "false"
+
+outputs:
+  exit-code:
+    description: 0 all checks pass or warn, 1 at least one FAIL, 2 the key was rejected.
+    value: ${{ steps.run.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - id: run
+      shell: bash
+      env:
+        GWCHECK_API_KEY: ${{ inputs.api-key }}
+        IN_MODEL: ${{ inputs.model }}
+        IN_ANTHROPIC: ${{ inputs.anthropic-base-url }}
+        IN_OPENAI: ${{ inputs.openai-base-url }}
+        IN_SUITE: ${{ inputs.suite }}
+        IN_AUTH: ${{ inputs.auth }}
+        IN_EXTRA: ${{ inputs.extra-body }}
+        IN_MAX_TOKENS: ${{ inputs.max-tokens }}
+        IN_TIMEOUT: ${{ inputs.timeout }}
+        IN_PLAN: ${{ inputs.plan }}
+      run: |
+        set -uo pipefail
+        args=(--model "${IN_MODEL:-unset}" --suite "$IN_SUITE" --auth "$IN_AUTH" --extra-body "$IN_EXTRA" --timeout "$IN_TIMEOUT")
+        [ -n "$IN_ANTHROPIC" ] && args+=(--anthropic-base-url "$IN_ANTHROPIC")
+        [ -n "$IN_OPENAI" ] && args+=(--openai-base-url "$IN_OPENAI")
+        [ -n "$IN_MAX_TOKENS" ] && args+=(--max-tokens "$IN_MAX_TOKENS")
+        if [ "$IN_PLAN" = "true" ]; then
+          args+=(--plan)
+        else
+          if [ -z "$IN_MODEL" ]; then echo "::error::input 'model' is required"; exit 2; fi
+          if [ -z "$GWCHECK_API_KEY" ]; then echo "::error::input 'api-key' is empty (pass it from a secret)"; exit 2; fi
+        fi
+        out="$(mktemp)"
+        python "$GITHUB_ACTION_PATH/gwcheck.py" "${args[@]}" 2>&1 | tee "$out"
+        code=${PIPESTATUS[0]}
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        { echo '### gwcheck'; echo '```text'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        exit "$code"
